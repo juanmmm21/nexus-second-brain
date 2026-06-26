@@ -194,3 +194,92 @@ def create_note(request: NoteRequest):
         last_trace = tracer.get_trace_tree()
         raise HTTPException(status_code=500, detail=str(e))
 
+
+@app.get("/api/graph")
+def get_graph():
+    """Devuelve los nodos y enlaces del grafo de conocimiento para D3.js."""
+    return knowledge_graph
+
+
+@app.get("/api/telemetry")
+def get_telemetry():
+    """Devuelve la última traza jerárquica para actualizar el panel de control."""
+    return last_trace
+
+
+@app.post("/api/chat")
+async def chat_interaction(request: ChatRequest):
+    """
+    Endpoint del Agente Autónomo.
+    
+    Simula un ciclo de razonamiento ReAct instrumentado con trazas y
+    retorna una respuesta en streaming usando Server-Sent Events (SSE).
+    """
+    global last_trace
+    tracer.clear()
+    
+    # Iniciamos el span raíz para la consulta del agente
+    tracer.start_span("Agente Autónomo ReAct - Consulta", inputs={"message": request.message})
+    
+    # Simulación de pensamientos y búsquedas
+    tracer.start_span("1. Análisis e Intención del Agente")
+    time.sleep(0.04)
+    tracer.end_span(outputs={"intent": "búsqueda_seguridad_rag"})
+    
+    tracer.start_span("2. Escudo de Seguridad (Guardrails Shield)")
+    time.sleep(0.05)
+    # Comprobar inyecciones o keys
+    if "sk-" in request.message:
+        err = ValueError("API Key bloqueada en la consulta.")
+        tracer.end_span(error=err)
+        tracer.end_span(error=err)
+        last_trace = tracer.get_trace_tree()
+        raise HTTPException(status_code=400, detail="Inyección de API Key detectada y bloqueada.")
+    tracer.end_span(outputs={"security_status": "CLEAN"})
+    
+    # Buscar en las notas locales (RAG)
+    tracer.start_span("3. Búsqueda Híbrida en base de datos de Notas")
+    time.sleep(0.08)
+    # Encontramos notas similares por keywords simples
+    matched_notes = []
+    query_lower = request.message.lower()
+    for note in notes_db:
+        if note["title"].lower() in query_lower or any(word in note["content"].lower() for word in query_lower.split()):
+            matched_notes.append(note["title"])
+    tracer.end_span(outputs={"matched_notes": matched_notes, "count": len(matched_notes)})
+    
+    # Simulación de costes y tokens
+    in_tokens = len(request.message.split()) + 40
+    out_tokens = 80
+    cost = (in_tokens * 0.000001) + (out_tokens * 0.000002)
+    
+    tracer.start_span(
+        "4. Generación de Respuesta (LLM)",
+        metadata={"input_tokens": in_tokens, "output_tokens": out_tokens, "cost": cost}
+    )
+    
+    # Creamos un generador de streaming para simular SSE de tokens
+    def sse_generator():
+        # Primero enviamos una señal indicando que iniciamos el streaming
+        yield "data: [START]\n\n"
+        
+        response_text = ""
+        if matched_notes:
+            response_text = f"Basándome en tus notas sobre '{', '.join(matched_notes)}', he encontrado la respuesta relevante a tu consulta. El grafo de conocimiento se ha actualizado reflejando la conexión semántica."
+        else:
+            response_text = "He analizado tu cerebro digital de notas pero no he encontrado datos relacionados. Sin embargo, en mi base de conocimientos general sé que este ecosistema de infraestructura de IA es altamente modular."
+            
+        words = response_text.split()
+        for word in words:
+            time.sleep(0.05) # Latencia de tokens simulados
+            yield f"data: {word} \n\n"
+            
+        # Finalizar spans y guardar trazas
+        tracer.end_span(outputs={"full_response": response_text})
+        tracer.end_span(outputs={"status": "completed"})
+        
+        global last_trace
+        last_trace = tracer.get_trace_tree()
+        yield "data: [DONE]\n\n"
+        
+    return StreamingResponse(sse_generator(), media_type="text/event-stream")
