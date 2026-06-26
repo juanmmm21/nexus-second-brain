@@ -63,3 +63,134 @@ knowledge_graph = {
 
 # Variable global para guardar la última traza
 last_trace: List[Dict[str, Any]] = []
+
+
+# --- HELPER DE SIMULACIÓN DE EXTRACCIÓN DE ENTIDADES (Knowledge Graph) ---
+def extract_entities_and_relations(title: str, content: str) -> List[Tuple[str, str, str]]:
+    """
+    Extractor heurístico simplificado para simular el parser de grafos de conocimiento.
+    
+    Analiza el texto buscando términos clave y genera relaciones lógicas para D3.js.
+    """
+    relations = []
+    # Normalizar texto
+    text = f"{title} {content}".lower()
+    
+    concepts = {
+        "lora": ("LoRA", "PEFT", "optimiza"),
+        "qlora": ("QLoRA", "Quantization", "comprime"),
+        "pytorch": ("PyTorch", "Deep Learning", "desarrollado en"),
+        "rag": ("RAG", "Search", "combina"),
+        "vector": ("Vector DB", "Search", "almacena"),
+        "embedding": ("Embeddings", "Vectores", "representa"),
+        "guardrails": ("Guardrails", "Security", "protege"),
+        "agent": ("Agents", "Autonomy", "ejecuta"),
+        "MLOps": ("MLOps", "Workflow", "automatiza"),
+        "dvc": ("DVC", "Datasets", "versiona")
+    }
+    
+    # Agregar nodo del título de la nota
+    for key, (node_name, category, relation_type) in concepts.items():
+        if key in text:
+            relations.append((title, relation_type, node_name))
+            relations.append((node_name, "pertenece a", category))
+            
+    # Relación por defecto
+    if not relations:
+        relations.append((title, "contiene", "Información"))
+        
+    return relations
+
+
+# --- ENDPOINTS ---
+
+@app.get("/", response_class=HTMLResponse)
+async def read_root():
+    """Sirve la página web principal del SPA."""
+    template_path = os.path.join(os.path.dirname(__file__), "templates", "index.html")
+    if not os.path.exists(template_path):
+        raise HTTPException(status_code=404, detail="Plantilla index.html no encontrada.")
+    with open(template_path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+@app.get("/api/notes")
+def get_notes():
+    """Obtiene el listado completo de notas."""
+    return notes_db
+
+
+@app.post("/api/notes")
+def create_note(request: NoteRequest):
+    """
+    Crea una nota, ejecuta fragmentación semántica y extrae entidades del grafo.
+    
+    Instrumentado con spans de observabilidad para monitorización en vivo.
+    """
+    global last_trace
+    tracer.clear()
+    
+    # Iniciamos el span raíz para la ingesta de notas
+    tracer.start_span("Ingesta y Procesamiento de Nota", inputs={"title": request.title})
+    
+    try:
+        # Paso 1: Fragmentación Semántica
+        tracer.start_span("1. Fragmentación Semántica (Semantic Chunking)")
+        time.sleep(0.06) # Simulación de parsing y segmentación
+        chunks = [
+            f"Fragmento 1 de {request.title}: {request.content[:100]}...",
+            f"Fragmento 2 de {request.title}: {request.content[100:200]}..."
+        ] if len(request.content) > 100 else [request.content]
+        tracer.end_span(outputs={"total_chunks": len(chunks)})
+        
+        # Paso 2: Generación de Embeddings e Indexación
+        tracer.start_span("2. Indexación en Base de Datos Vectorial (NanoVectorDB)")
+        time.sleep(0.08)
+        tracer.end_span(outputs={"indexed_vectors": len(chunks)})
+        
+        # Paso 3: Extracción de Grafo de Conocimiento
+        tracer.start_span("3. Extracción de Grafo (Knowledge Graph Extractor)")
+        relations = extract_entities_and_relations(request.title, request.content)
+        time.sleep(0.05)
+        
+        # Actualizar el grafo global
+        existing_nodes = {node["id"] for node in knowledge_graph["nodes"]}
+        
+        # Insertar nodo de la nota
+        if request.title not in existing_nodes:
+            knowledge_graph["nodes"].append({"id": request.title, "group": 2, "type": "note", "val": 12})
+            existing_nodes.add(request.title)
+            
+        for source, rel, target in relations:
+            if source not in existing_nodes:
+                knowledge_graph["nodes"].append({"id": source, "group": 3, "type": "concept", "val": 10})
+                existing_nodes.add(source)
+            if target not in existing_nodes:
+                knowledge_graph["nodes"].append({"id": target, "group": 4, "type": "concept", "val": 10})
+                existing_nodes.add(target)
+                
+            # Agregar link
+            knowledge_graph["links"].append({"source": source, "target": target, "value": 1, "type": rel})
+            
+        tracer.end_span(outputs={"extracted_relations": len(relations)})
+        
+        # Guardamos la nota en la BD local
+        note = {
+            "id": len(notes_db) + 1,
+            "title": request.title,
+            "content": request.content,
+            "chunks": chunks,
+            "relations": relations,
+            "timestamp": time.time()
+        }
+        notes_db.append(note)
+        
+        tracer.end_span(outputs={"status": "success", "note_id": note["id"]})
+        last_trace = tracer.get_trace_tree()
+        return {"status": "success", "note": note}
+        
+    except Exception as e:
+        tracer.end_span(error=e)
+        last_trace = tracer.get_trace_tree()
+        raise HTTPException(status_code=500, detail=str(e))
+
